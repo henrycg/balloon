@@ -170,3 +170,48 @@ mu_test_bitstream__weird_size (void)
   mu_ensure (!bitstream_free (&b));
 }
 
+void
+mu_test_bitstream__buffered_alignment (void)
+{
+  struct bitstream b_ref, b_mix;
+  mu_ensure (!bitstream_init (&b_ref));
+  mu_ensure (!bitstream_init (&b_mix));
+
+  const unsigned char seed[] = "alignment-regression-seed";
+  mu_ensure (!bitstream_seed_add (&b_ref, seed, sizeof (seed)));
+  mu_ensure (!bitstream_seed_add (&b_mix, seed, sizeof (seed)));
+
+  uint64_t uninit_val = 0;
+  mu_check (bitstream_rand_uint64 (&b_mix, &uninit_val) == ERROR_BITSTREAM_UNINITIALIZED);
+
+  mu_ensure (!bitstream_seed_finalize (&b_ref));
+  mu_ensure (!bitstream_seed_finalize (&b_mix));
+
+  const size_t lens[] = { 1, 3, 7, 8, 15, 31, 64, 263, 512, 513, 1025, 4103, 17 };
+  size_t total = 0;
+  for (size_t i = 0; i < sizeof (lens) / sizeof (lens[0]); i++)
+    total += lens[i] + 8;
+
+  unsigned char *expected = malloc (total);
+  mu_ensure (expected != NULL);
+  mu_ensure (!bitstream_fill_buffer (&b_ref, expected, total));
+
+  size_t off = 0;
+  unsigned char tmp[4200];
+  for (size_t i = 0; i < sizeof (lens) / sizeof (lens[0]); i++) {
+    mu_ensure (!bitstream_fill_buffer (&b_mix, tmp, lens[i]));
+    mu_check (memcmp (tmp, expected + off, lens[i]) == 0);
+    off += lens[i];
+
+    uint64_t got_u64 = 0;
+    mu_ensure (!bitstream_rand_uint64 (&b_mix, &got_u64));
+    uint64_t exp_u64 = bytes_to_littleend_uint64 (expected + off, 8);
+    mu_check (got_u64 == exp_u64);
+    off += 8;
+  }
+
+  free (expected);
+  mu_ensure (!bitstream_free (&b_ref));
+  mu_ensure (!bitstream_free (&b_mix));
+}
+

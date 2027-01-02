@@ -28,7 +28,9 @@
 
 struct bitstream {
   bool initialized;
-  uint8_t *zeros;
+  uint8_t buf[BITSTREAM_BUF_SIZE];
+  size_t buf_pos;
+  size_t buf_len;
 
   // All of the below are directly passed to OpenSSL
   SHA256_CTX c;

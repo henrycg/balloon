@@ -142,36 +142,61 @@ hash_state_fill (struct hash_state *s,
   return ERROR_NONE;
 }
 
+static inline size_t
+mix_neighbor_idx (uint64_t neighbor, size_t n_blocks, bool pow2, uint64_t mask)
+{
+  return pow2 ? (size_t)(neighbor & mask) : (size_t)(neighbor % n_blocks);
+}
+
 int 
 hash_state_mix (struct hash_state *s)
 {
   int error;
-  uint64_t neighbor;
-  
+  const size_t n_blocks = s->n_blocks;
+  const bool pow2 = (n_blocks != 0) && ((n_blocks & (n_blocks - 1)) == 0);
+  const uint64_t mask = (uint64_t)(n_blocks - 1);
+  uint8_t * const base = s->buffer;
+  const uint8_t *prev_block = base + (BLOCK_SIZE * (n_blocks - 1));
+  uint8_t *cur_block = base;
+
+  const uint8_t *cur_nbr[N_NEIGHBORS];
+  if (n_blocks > 0) {
+    for (size_t n = 0; n < N_NEIGHBORS; n++) {
+      uint64_t neighbor;
+      if ((error = bitstream_rand_uint64 (&s->bstream, &neighbor)))
+        return error;
+      cur_nbr[n] = base + (BLOCK_SIZE * mix_neighbor_idx (neighbor, n_blocks, pow2, mask));
+    }
+  }
+
   // Simplest design: hash in place with one buffer
-  for (size_t i = 0; i < s->n_blocks; i++) {
-    uint8_t *cur_block = block_index (s, i);
-
+  for (size_t i = 0; i < n_blocks; i++) {
     const uint8_t *blocks[2+N_NEIGHBORS];
-
-    // Hash in the previous block (or the last block if this is
-    // the first block of the buffer).
-    const uint8_t *prev_block = i ? cur_block - BLOCK_SIZE : block_last (s);
 
     blocks[0] = prev_block;
     blocks[1] = cur_block;
+    for (size_t n = 0; n < N_NEIGHBORS; n++)
+      blocks[2 + n] = cur_nbr[n];
 
-    // For each block, pick random neighbors
-    for (size_t n = 2; n < 2+N_NEIGHBORS; n++) { 
-      // Get next neighbor
-      if ((error = bitstream_rand_uint64 (&s->bstream, &neighbor)))
-        return error;
-      blocks[n] = block_index (s, neighbor % s->n_blocks);
+    // Draw and prefetch next block's random neighbors while hashing block i.
+    if (i + 1 < n_blocks) {
+      for (size_t n = 0; n < N_NEIGHBORS; n++) {
+        uint64_t neighbor;
+        if ((error = bitstream_rand_uint64 (&s->bstream, &neighbor)))
+          return error;
+        cur_nbr[n] = base + (BLOCK_SIZE * mix_neighbor_idx (neighbor, n_blocks, pow2, mask));
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch (cur_nbr[n], 0, 1);
+#endif
+      }
     }
 
-    // Hash value of neighbors into temp buffer.
+    // Hash value of neighbors into cur_block.
     if ((error = compress (&s->counter, cur_block, blocks, 2+N_NEIGHBORS)))
       return error;
+
+    prev_block = cur_block;
+    cur_block += BLOCK_SIZE;
   }
   s->has_mixed = true;
   return ERROR_NONE;
